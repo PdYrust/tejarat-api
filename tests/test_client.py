@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import stat
@@ -33,6 +34,8 @@ from tejaratapi import (
     TejaratError,
     TransactionPage,
     TransportError,
+    currency,
+    money,
     select_account,
 )
 from tejaratapi.constants import LOGIN_FLAGS
@@ -40,6 +43,7 @@ from tejaratapi.crypto import OAEP_PADDING
 from tejaratapi.errors import EncryptionError
 from tejaratapi.headers import public_headers
 from tejaratapi.models import jwt_lifetime
+from tejaratapi.server import make_server
 
 from . import mockbank
 from .mockbank import PUBLIC_HEADERS, MockBank, _account, _success
@@ -1748,3 +1752,118 @@ def test_a_missing_result_status_is_an_error(bank: MockBank, state: dict[str, Pa
 
     with pytest.raises(ApiError):
         HttpResponse(200, {"result": {"a": 1}, "messages": []}).result()
+
+
+# What the real bank sent on 2026-12-10: amounts as {"amount": ..., "type": "IRR"}.
+# The values here are made up.
+REAL_SHAPED_ACCOUNT = _account(
+    balance={"amount": 1250000, "type": "IRR"},
+    availableBalance={"amount": 1200000, "type": "IRR"},
+    balanceValue={"amount": 1250000, "type": "IRR"},
+    availableBalanceValue={"amount": 1200000, "type": "IRR"},
+    bank={"code": "018", "name": "Tejarat"},
+    type={"code": 1, "description": "short-term"},
+)
+REAL_SHAPED_ROW = {
+    "orderNumber": 0,
+    "transactionAmount": {"amount": 4811000, "type": "IRR"},
+    "balance": {"amount": 135918, "type": "IRR"},
+    "dateMill": 1796738134000,
+    "description": "sample transfer",
+    "documentDescription": "sample",
+    "transactionType": 0,
+    "actionType": 0,
+    "documentNumber": "1",
+    "branchCode": 10570,
+    "paymentIdentifiers": [],
+    "transactionTypeDescription": "sample",
+    "retrievalReferenceNumber": "282405",
+    "accountNumber": "0001112223334",
+}
+
+
+def test_the_whole_flow_with_the_amount_shapes_the_bank_sent(
+    bank: MockBank, state: dict[str, Path]
+) -> None:
+    """Login, balance and statement when every amount is an object: the numbers come out."""
+    bank.faults.login_result = {"token": _jwt(), "accounts": [REAL_SHAPED_ACCOUNT]}
+    bank.faults.balance_result = {
+        "accountNumber": "0001112223334",
+        "balance": {"amount": 135918, "type": "IRR"},
+        "availableBalance": {"amount": 100000, "type": "IRR"},
+    }
+    bank.faults.transactions_result = {
+        "accountNumber": "0001112223334",
+        "transactions": [REAL_SHAPED_ROW],
+        "paging": {"hasNext": False},
+    }
+    client, _ = make_client(bank, state)
+
+    login = client.login()
+    account = login.accounts[0]
+    assert (account.balance, account.available_balance) == (1250000, 1200000)
+    assert (account.balance_value, account.available_balance_value) == (1250000, 1200000)
+    assert account.raw["balance"] == {"amount": 1250000, "type": "IRR"}
+
+    balance = client.balance()
+    assert (balance.balance, balance.available_balance) == (135918, 100000)
+    assert balance.raw["balance"] == {"amount": 135918, "type": "IRR"}
+    assert balance.to_dict()["balance"] == {"amount": 135918, "type": "IRR"}  # untouched
+
+    page = client.transactions()
+    (transaction,) = page.transactions
+    assert transaction["transactionAmount"]["amount"] == 4811000
+    assert transaction["balance"] == {"amount": 135918, "type": "IRR"}
+    assert "amount" not in transaction  # the bank does not send a flat `amount`
+    assert page.to_dict()["transactions"][0] == REAL_SHAPED_ROW
+
+
+def test_the_server_passes_the_banks_amount_shapes_through(
+    bank: MockBank, state: dict[str, Path]
+) -> None:
+    """/balance and /transactions return what the bank sent, nested amounts included."""
+    bank.faults.login_result = {"token": _jwt(), "accounts": [REAL_SHAPED_ACCOUNT]}
+    bank.faults.balance_result = {
+        "accountNumber": "0001112223334",
+        "balance": {"amount": 135918, "type": "IRR"},
+        "availableBalance": {"amount": 100000, "type": "IRR"},
+    }
+    bank.faults.transactions_result = {"transactions": [REAL_SHAPED_ROW], "paging": {}}
+    client, _ = make_client(bank, state)
+    server = make_server(client, "127.0.0.1", 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+
+    def get(path: str) -> tuple[int, dict[str, object]]:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    try:
+        status, body = get("/balance")
+        assert status == 200
+        assert body["balance"] == {"amount": 135918, "type": "IRR"}
+        status, body = get("/transactions")
+        assert status == 200
+        assert body["transactions"][0]["transactionAmount"]["amount"] == 4811000
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_money_and_currency_helpers() -> None:
+    assert money(5) == 5
+    assert money({"amount": 5, "type": "IRR"}) == 5
+    assert money({"type": "IRR"}) is None  # not an amount
+    assert money({}) is None
+    assert money(None) is None
+    assert currency({"amount": 5, "type": "IRR"}) == "IRR"
+    assert currency({"amount": 5, "type": 7}) is None
+    assert currency(5) is None
+    assert currency(None) is None

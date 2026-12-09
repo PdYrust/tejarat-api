@@ -173,3 +173,106 @@ def test_a_command_is_required() -> None:
     with pytest.raises(SystemExit) as info:
         main([])
     assert info.value.code == 2
+
+
+# The shapes the real bank returned on 2026-12-10 (values here are made up).
+REAL_ROW = {
+    "orderNumber": 0,
+    "transactionAmount": {"amount": 4811000, "type": "IRR"},
+    "balance": {"amount": 135918, "type": "IRR"},
+    "dateMill": 1796738134000,
+    "description": "sample transfer",
+    "documentDescription": "sample",
+    "transactionType": 0,
+    "actionType": 0,
+    "documentNumber": "1",
+    "branchCode": 10570,
+    "paymentIdentifiers": [],
+    "transactionTypeDescription": "sample",
+    "retrievalReferenceNumber": "282405",
+    "accountNumber": "0001112223334",
+}
+
+
+def test_transactions_are_printed_with_the_banks_nested_amounts(
+    bank: MockBank, state: dict[str, Path], pointed: MockBank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`transactionAmount` and `balance` are objects; the CLI prints their `amount`."""
+    bank.faults.transactions_result = {
+        "accountNumber": "0001112223334",
+        "transactions": [REAL_ROW],
+        "paging": {},
+    }
+    assert main([*base(bank), "transactions"]) == 0
+    out = capsys.readouterr().out
+    assert "4,811,000" in out
+    assert "135,918" in out
+    assert "{'amount'" not in out  # not the raw object
+    assert "1796738134000" not in out  # the date is formatted
+    assert "None" not in out
+
+
+def test_transactions_with_another_currency_show_it(
+    bank: MockBank, state: dict[str, Path], pointed: MockBank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = {**REAL_ROW, "transactionAmount": {"amount": 12, "type": "USD"}}
+    bank.faults.transactions_result = {"transactions": [row], "paging": {}}
+    assert main([*base(bank), "transactions"]) == 0
+    assert "12 USD" in capsys.readouterr().out
+
+
+def test_a_transaction_without_an_amount_prints_an_empty_cell(
+    bank: MockBank, state: dict[str, Path], pointed: MockBank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bank.faults.transactions_result = {"transactions": [{"description": "only text"}], "paging": {}}
+    assert main([*base(bank), "transactions"]) == 0
+    out = capsys.readouterr().out
+    assert "only text" in out
+    assert "None" not in out
+
+
+def test_the_deposit_example_matches_the_banks_nested_amount() -> None:
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "examples" / "wait_for_deposit.py"
+    spec = importlib.util.spec_from_file_location("wait_for_deposit", path)
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+
+    assert module.matches(REAL_ROW, 4811000, "sample transfer")
+    # The specification's flat shape: a plain `amount` and no `transactionAmount`.
+    flat = {"amount": 7, "balance": 1, "description": "flat", "dateMill": 1}
+    assert module.matches(flat, 7, "flat")
+    assert not module.matches(flat, 8, "flat")
+    assert not module.matches(REAL_ROW, 4811000, "not in any field")
+    assert not module.matches(REAL_ROW, 1, "sample transfer")  # wrong amount
+    assert module.amount_of({"transactionAmount": {"amount": 5}}) == 5
+    assert module.amount_of({"amount": 6}) == 6
+    assert module.amount_of({}) is None
+
+
+def test_balance_is_printed_when_the_bank_sends_nested_amounts(
+    bank: MockBank, state: dict[str, Path], pointed: MockBank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`account/source-balance` may send `balance` as an object, like the login's account does."""
+    bank.faults.balance_result = {
+        "accountNumber": "0001112223334",
+        "balance": {"amount": 1250000, "type": "IRR"},
+        "availableBalance": {"amount": 1200000, "type": "IRR"},
+    }
+    assert main([*base(bank), "balance"]) == 0
+    out = capsys.readouterr().out
+    assert "balance:           1,250,000" in out
+    assert "available balance: 1,200,000" in out
+    assert "{" not in out
+
+
+def test_balance_json_keeps_the_banks_shape(
+    bank: MockBank, state: dict[str, Path], pointed: MockBank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--json` prints what the bank sent, untouched."""
+    result = {"accountNumber": "1", "balance": {"amount": 5, "type": "IRR"}}
+    bank.faults.balance_result = result
+    assert main([*base(bank), "balance", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == result

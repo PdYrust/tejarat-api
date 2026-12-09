@@ -13,24 +13,37 @@ import json
 import sys
 import time
 
-from tejaratapi import TejaratClient, TejaratError
+from tejaratapi import TejaratClient, TejaratError, money
 
 POLL_SECONDS = 15
 TIMEOUT_SECONDS = 30 * 60
 
 
+def amount_of(transaction: dict) -> object:
+    """The transaction amount: `transactionAmount` as the bank sends it, else `amount`."""
+    return money(transaction.get("transactionAmount", transaction.get("amount")))
+
+
+def searchable_text(transaction: dict) -> str:
+    """Everything a marker could appear in: the texts and the payment identifiers."""
+    parts = [
+        str(transaction.get(name, ""))
+        for name in (
+            "description",
+            "documentDescription",
+            "transactionTypeDescription",
+            "documentNumber",
+            "retrievalReferenceNumber",
+        )
+    ]
+    for identifier in transaction.get("paymentIdentifiers") or []:
+        parts.append(identifier if isinstance(identifier, str) else json.dumps(identifier))
+    return " ".join(parts)
+
+
 def matches(transaction: dict, amount: int, marker: str) -> bool:
     """A deposit of ``amount`` whose description or tracking fields carry ``marker``."""
-    if transaction.get("amount") != amount:
-        return False
-    fields = (
-        "description",
-        "documentNumber",
-        "retrievalReferenceNumber",
-        "paymentIdentifier",
-        "paymentIdentifier1",
-    )
-    return any(marker in str(transaction.get(name, "")) for name in fields)
+    return amount_of(transaction) == amount and marker in searchable_text(transaction)
 
 
 def main() -> None:

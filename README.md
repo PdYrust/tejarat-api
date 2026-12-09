@@ -113,6 +113,18 @@ client = TejaratClient(lambda: (username, password), username=username)
 
 `balance()` returns a `Balance` with `account_number`, `balance`, `available_balance`, `balance_value`, `available_balance_value` and `last_balance_update_date_mill`. `transactions()` returns a `TransactionPage` with `account_number`, `transactions` and `paging`. The specification names the fields of a transaction only in prose, so each transaction is the JSON object the bank sent. Every model also keeps the full response in `.raw` and returns it from `.to_dict()`.
 
+**Amounts.** The specification shows amounts as plain numbers, and the bank sometimes sends them that way. On 2026-12-10 it sent them as objects, `{"amount": 135918, "type": "IRR"}`, for the balance of an account and for the `transactionAmount` and `balance` of a transaction. The models give you the number in both cases:
+
+```python
+from tejaratapi import money
+
+balance.balance            # 1250000, or the number inside the object
+balance.raw["balance"]     # exactly what the bank sent
+money(balance.raw["balance"])
+```
+
+A transaction carries `transactionAmount` (the amount), `balance` (the balance after it), `dateMill`, `description`, `transactionType`, `actionType`, `documentNumber`, `branchCode`, `paymentIdentifiers` (a list), `transactionTypeDescription`, `retrievalReferenceNumber`, `accountNumber` and `orderNumber`. `--json` and `.to_dict()` always print what the bank sent, unchanged.
+
 ## HTTP server
 
 ```sh
@@ -240,9 +252,10 @@ The test suite runs the client and the server against a local mock of the bank t
 Against the real bank, from the machine this was written on:
 
 - 2026-12-09, `GET authentication/exchange`: HTTP 200, `resultStatus: 0`, `alg: RSA-OAEP-256` and a 392-character RSA-2048 key, as section 4 of the specification describes.
-- 2026-12-09, one unintended `POST authentication/login` with a made-up username and password: HTTP 406, `resultStatus: 1`, code `109995`. The message key was `AVACAS_WRONG_USERNAME_OR_PASSWORD`, where section 11.1 of the specification reports `DECRYPTION_FAILED`. So the server decrypted the login fields correctly and rejected the credentials, which is what a correct login body should produce for a user that does not exist. A successful login with real credentials has not been run.
+- 2026-12-09, one unintended `POST authentication/login` with a made-up username and password: HTTP 406, `resultStatus: 1`, code `109995`. The message key was `AVACAS_WRONG_USERNAME_OR_PASSWORD`, where section 11.1 of the specification reports `DECRYPTION_FAILED`. So the server decrypted the login fields correctly and rejected the credentials, which is what a correct login body should produce for a user that does not exist.
+- 2026-12-10, a real login with real credentials, followed by `POST transaction/account`: both HTTP 200 with `resultStatus: 0`. One login served several runs of the CLI. The bank returned 30 transactions for `pageSize: 20`. The login sent a DeviceId that this machine had just generated; no DeviceId from a phone was needed.
 
-Balance and statement have not been run against the real bank. Their format follows the specification, whose live test on 2026-12-08 (section 12) is the reference for what the bank accepts.
+`POST account/source-balance` has not been called on the real bank yet. The rest follows the specification, whose live test on 2026-12-08 (section 12) is the reference for what the bank accepts.
 
 ## Trying it without the bank
 

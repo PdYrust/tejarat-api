@@ -10,7 +10,8 @@ import argparse
 import getpass
 import json
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Mapping, Sequence
 
 from . import __version__
 from .client import TejaratClient
@@ -24,7 +25,7 @@ from .constants import (
     ENV_USERNAME,
 )
 from .errors import TejaratError
-from .models import Balance, TransactionPage
+from .models import Balance, TransactionPage, currency, money
 
 __all__ = ["main"]
 
@@ -131,11 +132,11 @@ def _print(result: Balance | TransactionPage, *, as_json: bool) -> None:
         print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
         return
     if isinstance(result, Balance):
-        print(f"account:           {result.account_number}")
-        print(f"balance:           {_amount(result.balance)}")
-        print(f"available balance: {_amount(result.available_balance)}")
+        print(f"account:           {result.account_number or ''}")
+        print(f"balance:           {_money(result.balance)}")
+        print(f"available balance: {_money(result.available_balance)}")
         return
-    print(f"account:      {result.account_number}")
+    print(f"account:      {result.account_number or ''}")
     print(f"transactions: {len(result.transactions)}")
     for item in result.transactions:
         print(_transaction_line(item))
@@ -146,16 +147,39 @@ def _transaction_line(item: object) -> str:
         return f"  {item}"
     return "  ".join(
         (
-            str(item.get("dateMill", "")),
-            _amount(item.get("amount")).rjust(15),
-            ("balance " + _amount(item.get("balance"))).rjust(24),
+            _date(item.get("dateMill")),
+            _money(_amount_of(item)).rjust(17),
+            ("balance " + _money(item.get("balance"))).rjust(26),
             str(item.get("description", "")),
         )
     )
 
 
-def _amount(value: object) -> str:
-    return f"{value:,}" if isinstance(value, int) and not isinstance(value, bool) else str(value)
+def _amount_of(item: dict) -> object:
+    """The transaction amount: `transactionAmount` as the bank sends it, else `amount`."""
+    return item.get("transactionAmount", item.get("amount"))
+
+
+def _money(value: object) -> str:
+    """Format an amount: a number, or ``{"amount": 135918, "type": "IRR"}`` as the bank sends it."""
+    if value is None:
+        return ""
+    if isinstance(value, Mapping):
+        kind = currency(value)
+        text = _money(money(value))
+        return f"{text} {kind}" if kind and kind != "IRR" else text
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, int):
+        return f"{value:,}"
+    return str(value)
+
+
+def _date(value: object) -> str:
+    """Format the bank's ``dateMill`` (milliseconds since the epoch) as local time."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return ""
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(value / 1000))
 
 
 if __name__ == "__main__":

@@ -17,7 +17,38 @@ from typing import Any
 from .constants import TOKEN_LIFETIME_SECONDS
 from .errors import ApiError
 
-__all__ = ["Account", "Balance", "KeyExchange", "LoginResult", "TransactionPage", "jwt_lifetime"]
+__all__ = [
+    "Account",
+    "Balance",
+    "KeyExchange",
+    "LoginResult",
+    "TransactionPage",
+    "jwt_lifetime",
+    "money",
+    "currency",
+]
+
+
+def money(value: object) -> object:
+    """The numeric part of an amount as the bank sends it.
+
+    An amount is either a plain number or, as the bank answered on
+    2026-12-10, ``{"amount": 135918, "type": "IRR"}``. Anything else is
+    returned unchanged, and None stays None.
+    """
+    if isinstance(value, Mapping) and "amount" in value:
+        return value.get("amount")
+    if isinstance(value, Mapping):
+        # A Mapping without an amount is not an amount at all.
+        return None
+    return value
+
+
+def currency(value: object) -> str | None:
+    """The currency of an amount such as ``{"amount": 1, "type": "IRR"}``, else None."""
+    if isinstance(value, Mapping) and isinstance(value.get("type"), str):
+        return value["type"]
+    return None
 
 
 def jwt_lifetime(token: str) -> float | None:
@@ -80,8 +111,8 @@ class Account:
             account_number=raw.get("accountNumber"),
             iban=raw.get("iban"),
             is_active=raw.get("isActive"),
-            available_balance=raw.get("availableBalance"),
-            balance=raw.get("balance"),
+            available_balance=money(raw.get("availableBalance")),
+            balance=money(raw.get("balance")),
             bank=raw.get("bank"),
             branch=raw.get("branch"),
             is_default=raw.get("isDefault"),
@@ -90,8 +121,8 @@ class Account:
             title=raw.get("title"),
             type=raw.get("type"),
             last_balance_update_date_mill=raw.get("lastBalanceUpdateDateMill"),
-            available_balance_value=raw.get("availableBalanceValue"),
-            balance_value=raw.get("balanceValue"),
+            available_balance_value=money(raw.get("availableBalanceValue")),
+            balance_value=money(raw.get("balanceValue")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -167,10 +198,10 @@ class Balance:
         return cls(
             raw=raw,
             account_number=raw.get("accountNumber"),
-            balance=raw.get("balance"),
-            available_balance=raw.get("availableBalance"),
-            balance_value=raw.get("balanceValue"),
-            available_balance_value=raw.get("availableBalanceValue"),
+            balance=money(raw.get("balance")),
+            available_balance=money(raw.get("availableBalance")),
+            balance_value=money(raw.get("balanceValue")),
+            available_balance_value=money(raw.get("availableBalanceValue")),
             last_balance_update_date_mill=raw.get("lastBalanceUpdateDateMill"),
         )
 
