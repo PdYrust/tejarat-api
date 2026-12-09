@@ -1,0 +1,31 @@
+# Changelog
+
+Notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
+uses [semantic versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- `TejaratClient` with `exchange()`, `login()`, `balance()` and
+  `transactions()`: key exchange, RSA-OAEP-256 login, account balance and
+  one page of the statement, as described by the specification of the
+  mobile-bank API of app version 5.0.17.1.
+- Token reuse: the token is stored with its expiry and used for its whole
+  30-minute lifetime, by every call, thread and process. A new login is
+  made only when the token has expired or a call answers HTTP 401, and the
+  call is then retried once.
+- A persisted `DeviceId` in `~/.tejarat-device-id`, sent on every call.
+- Credentials from `TEJARAT_USERNAME` and `TEJARAT_PASSWORD`, or from a
+  prompt at the moment a login is needed.
+- `tejaratapi` command: `balance`, `transactions`, `logout`, with
+  `--base-url` to point the client at another API base URL.
+- `tejaratapi-server`: a local HTTP server with `/balance`,
+  `/transactions` and `/healthz`. It listens on loopback unless a bearer
+  token is configured.
+- A mock of the four endpoints (`tests/mockbank.py` and
+  `examples/run_mock_bank.py`) for tests and for trying the client without
+  the bank.
+
+[Unreleased]: https://github.com/PdYrust/tejarat-api/commits/main

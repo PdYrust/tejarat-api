@@ -1,0 +1,273 @@
+# tejarat-api
+
+[![CI](https://github.com/PdYrust/tejarat-api/actions/workflows/ci.yml/badge.svg)](https://github.com/PdYrust/tejarat-api/actions/workflows/ci.yml)
+
+A Python client for the Tejarat Bank mobile-bank API: key exchange, login, account balance and statement, implemented from the bank's API specification document (APK 5.0.17.1).
+
+> [!WARNING]
+> Unofficial. Not affiliated with, endorsed by or supported by Tejarat Bank. It is built from reverse-engineered documentation of one app version and can break whenever the bank changes its API. I have not read the bank's terms of service and do not know whether it allows a third-party client; check before using it on your own account, because you are responsible for what happens there.
+
+```
+GET  authentication/exchange    →  RSA public key
+POST authentication/login       →  token (JWT, 30 minutes) + accounts
+POST account/source-balance     →  balance
+POST transaction/account        →  statement
+```
+
+- **Exchange, login, balance and statement, exactly as specified.** RSA-OAEP-256 with MGF1-SHA-256, the EncData wrapper, all eight public headers, the two authenticated headers.
+- **As few logins as possible.** The token is persisted and reused for its full 30 minutes. A login happens only when the token has expired or a call answers HTTP 401; the call is then retried once.
+- **No credentials in code.** The username and password come from environment variables or a prompt, and only when a login is actually needed.
+- **One DeviceId.** A random UUID generated once, stored in `~/.tejarat-device-id`, sent on every call.
+- **Two ways to use it.** A Python library with a CLI, and a local HTTP server with `/balance` and `/transactions`.
+
+## Requirements
+
+- Python 3.10 or newer
+- The [`cryptography`](https://cryptography.io/) package (RSA-OAEP)
+- A network that can reach `mbt.tejaratbank.ir`. The host only answers from inside Iran (specification section 1).
+
+## Installation
+
+```sh
+git clone https://github.com/PdYrust/tejarat-api.git
+cd tejarat-api
+python -m venv .venv && . .venv/bin/activate
+pip install .
+```
+
+For development:
+
+```sh
+pip install -e '.[dev]'
+ruff check . && ruff format --check .
+pytest
+```
+
+## Testing safely
+
+The test suite never contacts the bank. `tests/conftest.py` refuses any connection to an address that is not loopback, so a test that forgets `base_url` fails instead of sending a request to the real host. `tests/test_no_network.py` checks that guard and that no test builds a client on the default URL.
+
+Run the tests only against the mock (`examples/run_mock_bank.py`) or the real suite. Do not point `--base-url` at the bank to "see what happens": every run that reaches login is a real login on your account.
+
+## Credentials
+
+Nothing is embedded in code. The client reads:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `TEJARAT_USERNAME` | mobile-bank username | asked at the terminal |
+| `TEJARAT_PASSWORD` | mobile-bank password | asked at the terminal, not echoed |
+| `TEJARAT_ACCOUNT_NUMBER` | account number to use | the account marked default in the login |
+| `TEJARAT_DEVICE_TYPE` | value of the `DeviceType` header | `Build.MANUFACTURER MODEL` on Android, else the host platform |
+| `TEJARAT_OS_VERSION` | value of the `OSVer` header | `Build.VERSION.RELEASE` on Android, else the kernel release |
+| `TEJARAT_DEVICE_ID_FILE` | path of the DeviceId file | `~/.tejarat-device-id` |
+| `TEJARAT_SESSION_FILE` | path of the session file | `~/.tejarat-session.json` |
+
+A missing username or password is asked for only at the moment a login is needed, so a run that reuses a stored token never prompts.
+
+## Quick start
+
+```sh
+export TEJARAT_USERNAME='your-username'
+export TEJARAT_PASSWORD='your-password'   # or omit both to be prompted
+
+tejaratapi balance
+tejaratapi transactions --page-size 20
+tejaratapi logout
+```
+
+```
+$ tejaratapi balance
+account:           0001112223334
+balance:           1,250,000
+available balance: 1,200,000
+```
+
+`tejaratapi transactions --json` prints the bank's response unchanged. `tejaratapi logout` deletes the stored token; the DeviceId is kept.
+
+Every command accepts `--base-url URL` to point the client at another API base URL. Without it the client talks to `https://mbt.tejaratbank.ir/api/`, so use it whenever you mean to reach a mock or a proxy. See [Trying it without the bank](#trying-it-without-the-bank).
+
+## Library
+
+```python
+from tejaratapi import TejaratClient
+
+with TejaratClient.from_env() as client:
+    balance = client.balance()
+    print(balance.balance, balance.available_balance)  # IRR
+
+    page = client.transactions(page_size=20, page_number=0)
+    for transaction in page.transactions:
+        print(transaction["dateMill"], transaction["amount"], transaction["description"])
+```
+
+`client.balance()` and `client.transactions()` log in on first use and reuse the token afterwards. The examples in [`examples/`](examples/) cover a deposit-confirmation poll, the four endpoints one by one, and calling the HTTP server.
+
+If you construct the client yourself, `credentials` is any callable returning `(username, password)`. Pass `username` too when you know it: a session file left by another user is then ignored rather than reused.
+
+```python
+client = TejaratClient(lambda: (username, password), username=username)
+```
+
+### What each call returns
+
+`balance()` returns a `Balance` with `account_number`, `balance`, `available_balance`, `balance_value`, `available_balance_value` and `last_balance_update_date_mill`. `transactions()` returns a `TransactionPage` with `account_number`, `transactions` and `paging`. The specification names the fields of a transaction only in prose, so each transaction is the JSON object the bank sent. Every model also keeps the full response in `.raw` and returns it from `.to_dict()`.
+
+## HTTP server
+
+```sh
+tejaratapi-server                     # http://127.0.0.1:8765
+tejaratapi-server --host 127.0.0.1 --port 9000
+tejaratapi-server --base-url http://127.0.0.1:8800/api/
+```
+
+`--base-url` works as it does for the CLI; without it the server talks to the real bank.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /balance` | the result of `account/source-balance` |
+| `GET /transactions` | one page of `transaction/account` |
+| `GET /healthz` | `{"status": "ok"}`, without calling the bank |
+
+`/transactions` accepts `page_size` (default 10, at least 1), `page` (default 0) and `filter_type` (default 0). A bad query is a 400.
+
+```sh
+curl -s http://127.0.0.1:8765/balance
+curl -s 'http://127.0.0.1:8765/transactions?page_size=5'
+```
+
+```json
+{
+  "accountNumber": "0001112223334",
+  "balance": 1250000,
+  "availableBalance": 1200000,
+  "balanceValue": 1250000,
+  "availableBalanceValue": 1200000,
+  "lastBalanceUpdateDateMill": 1765310400000
+}
+```
+
+One client serves every request, so the token is reused no matter how many requests arrive. A bank error is reported as a JSON `error` object: 502 for an error answer from the bank, 504 when the bank cannot be reached, 400 for a bad query.
+
+The server has no access control of its own: anyone who can reach the port can read the account. It listens on loopback by default, and refuses to start on any other address unless a bearer token is set:
+
+```sh
+TEJARAT_SERVER_TOKEN='a-long-random-string' tejaratapi-server --host 0.0.0.0
+curl -s -H 'Authorization: Bearer a-long-random-string' http://<server-address>:8765/balance
+```
+
+The token is sent in clear text, so put the server behind TLS before exposing it beyond a trusted network.
+
+## How logins are kept to a minimum
+
+The rules the client follows:
+
+1. **Reuse the token.** It is kept in memory and in the session file (`~/.tejarat-session.json`, mode 0600) with the time it expires.
+2. **Never log in per request.** While the token is valid, balance and statement are two requests and nothing else.
+3. **Log in again only when the token has expired.** The lifetime is taken from the token's own `exp` and `iat` claims (1800 seconds in the live test), counted from the moment it was received. A token is treated as expired 30 seconds early so that it cannot die in transit.
+4. **On HTTP 401, log in again and retry once.** A second 401 is raised as `AuthenticationError`.
+5. **One login at a time.** Threads share one token. A lock file next to the session file keeps two processes from logging in at once; the one that waited uses the token the other one stored.
+
+The session file is tied to the username (when known), the DeviceId and the API base URL. A session that belongs to another user, device or host is not reused.
+
+A fresh session that needs the balance and the statement makes four requests: exchange, login, balance, statement. With a live token the same two calls make two.
+
+## What is sent
+
+Every call carries `Accept: application/json` and the eight public headers:
+
+| Header | Value |
+|---|---|
+| `X-API-VERSION` | `2` |
+| `Agent` | `ANDROID` |
+| `DeviceType` | `<manufacturer> <model>` |
+| `Signature` | the constant from the application |
+| `AppVer` | `5.0.17.1` |
+| `OSVer` | the Android release |
+| `CommunicationChannel` | `REST` |
+| `DeviceId` | the persisted UUID |
+
+Balance and statement add `Authorization: Basic <token>` and `AppSessionId: UNTRUSTED_DEVICE`. A request with a body adds `Content-Type: application/json`.
+
+The HTTP stack adds three standard headers of its own: `Host`, `Content-Length` on requests with a body, and `Accept-Encoding: identity`. They are the only headers on the wire that the specification does not list.
+
+The login body has the two encrypted fields plus the seven flags of the specification. The username and the password are each encrypted as raw UTF-8 with RSA-OAEP-256 (MGF1-SHA-256, empty label) and wrapped as `{"v":1,"alg":"RSA-OAEP-256","kid":"signature","encr":"<base64>"}`.
+
+The exchange key is fetched again for every login and used immediately; it is never cached or hardcoded. Redirects are not followed, so the encrypted body and the token are only ever sent to the configured base URL. TLS certificates are verified with the platform trust store.
+
+## Errors
+
+All errors derive from `tejaratapi.TejaratError`.
+
+| Error | When |
+|---|---|
+| `TransportError` | no HTTP response: DNS, TLS, timeout, dropped connection (`is_timeout` tells a timeout apart) |
+| `AuthenticationError` | HTTP 401, after the single retry on balance and statement |
+| `DecryptionError` | HTTP 406 / code 109995. The specification documents it as `DECRYPTION_FAILED`; the live bank also returns it for a wrong username or password, with `messageKey` `AVACAS_WRONG_USERNAME_OR_PASSWORD`. Read `message_key` before deciding what happened |
+| `ApiError` | any other non-2xx status or `resultStatus != 0`; `http_status`, `code`, `message_key` and `operation` say more |
+| `ExchangeError`, `EncryptionError` | an unusable exchange key or a field that cannot be encrypted |
+| `AccountSelectionError` | no account number to use |
+| `StorageError` | the DeviceId or session file cannot be read or written (`path` and `reason` say which and why) |
+| `ConfigurationError` | missing credentials, or the server started on a non-loopback address without a token |
+
+A `DecryptionError` is not retried: with the same inputs it fails again, whether the cause is the encryption, the headers, the DeviceId, the key or a wrong password.
+
+## Project layout
+
+```
+tejaratapi/
+  client.py       TejaratClient: the four endpoints and the token rules
+  crypto.py       RSA-OAEP-256 encryption and the EncData wrapper
+  headers.py      public and authenticated headers
+  transport.py    JSON over HTTPS, no redirects, the response envelope
+  storage.py      DeviceId, session file, cross-process lock
+  models.py       KeyExchange, Account, LoginResult, Balance, TransactionPage
+  constants.py    every value fixed by the specification
+  errors.py       the TejaratError hierarchy
+  cli.py          tejaratapi balance / transactions / logout
+  server.py       tejaratapi-server
+  __init__.py     the public names, re-exported
+tests/            the test suite and mockbank.py, a mock of the four endpoints
+examples/         quickstart, step by step, deposit poll, HTTP client, mock bank
+```
+
+The repository also has [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md) and the CI workflow in `.github/workflows/ci.yml`.
+
+## Verification
+
+The test suite runs the client and the server against a local mock of the bank that follows the specification: a real RSA key pair, RSA-OAEP decryption of both login fields, the response envelope, the header requirements and a 30-minute token. It covers the request bodies, the headers, token reuse and expiry, the 401 retry, the DeviceId and the error mapping. How to run it is in [Installation](#installation).
+
+Against the real bank, from the machine this was written on:
+
+- 2026-12-09, `GET authentication/exchange`: HTTP 200, `resultStatus: 0`, `alg: RSA-OAEP-256` and a 392-character RSA-2048 key, as section 4 of the specification describes.
+- 2026-12-09, one unintended `POST authentication/login` with a made-up username and password: HTTP 406, `resultStatus: 1`, code `109995`. The message key was `AVACAS_WRONG_USERNAME_OR_PASSWORD`, where section 11.1 of the specification reports `DECRYPTION_FAILED`. So the server decrypted the login fields correctly and rejected the credentials, which is what a correct login body should produce for a user that does not exist. A successful login with real credentials has not been run.
+
+Balance and statement have not been run against the real bank. Their format follows the specification, whose live test on 2026-12-08 (section 12) is the reference for what the bank accepts.
+
+## Trying it without the bank
+
+`examples/run_mock_bank.py` serves a mock of the four endpoints on 127.0.0.1 that accepts any username and password. It lets you try the CLI, the examples and the server from a network that cannot reach Tejarat.
+
+```sh
+python examples/run_mock_bank.py --port 8800
+```
+
+```sh
+export TEJARAT_USERNAME=anyone TEJARAT_PASSWORD=anything
+tejaratapi --base-url http://127.0.0.1:8800/api/ balance
+tejaratapi --base-url http://127.0.0.1:8800/api/ transactions
+tejaratapi-server --base-url http://127.0.0.1:8800/api/ --port 8765 &
+curl -s http://127.0.0.1:8765/balance
+```
+
+Run it from a checkout of the repository: it imports the mock from `tests/`.
+
+## Scope
+
+Only exchange, login, balance and statement are implemented, because only those four are specified with request and response schemas. The specification lists other endpoint paths (section 14) but states that their formats are unknown.
+
+Two header values are platform stand-ins. `DeviceType` and `OSVer` come from the Android build on an Android device; elsewhere they are the host platform and kernel release. Set `TEJARAT_DEVICE_TYPE` and `TEJARAT_OS_VERSION` to send something specific.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Security reports: see [SECURITY.md](SECURITY.md). To contribute: [CONTRIBUTING.md](CONTRIBUTING.md).
