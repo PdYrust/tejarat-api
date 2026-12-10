@@ -41,6 +41,11 @@ class Faults:
     login_result_status: int | None = None
     login_result: Any = None
     decrypt_fails: bool = False
+    # After a successful decryption, answer the login with HTTP 406 / 109995 and
+    # this messageKey, as the bank does for a wrong password.
+    login_message_key: str | None = None
+    # Answer balance and statement with HTTP 406 and this messageKey.
+    authenticated_message_key: str | None = None
     rotate_key_each_exchange: bool = False
     token_lifetime: int = 1800
     token_without_expiry: bool = False
@@ -116,6 +121,9 @@ class MockBank:
         if self.faults.decrypt_fails or not self._decrypt_login(body):
             # Spec section 11.1.
             return 406, _failure("109995", "DECRYPTION_FAILED")
+        if self.faults.login_message_key is not None:
+            # Same status and code as a decryption failure; only the messageKey differs.
+            return 406, _failure("109995", self.faults.login_message_key)
         if self.faults.login_result_status is not None:
             return 200, _failure("109997", "LOGIN_REJECTED")
         if self.faults.login_result is not None:
@@ -341,6 +349,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return planned, {}
             if faults.authenticated_result_status is not None:
                 return 200, _failure("109994", "CALL_REJECTED")
+            if faults.authenticated_message_key is not None:
+                return 406, _failure("109995", faults.authenticated_message_key)
             authorization = headers.get("Authorization", "")
             token = authorization[len("Basic ") :] if authorization.startswith("Basic ") else ""
             if not bank._authorized(headers):

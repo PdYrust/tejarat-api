@@ -27,5 +27,15 @@ uses [semantic versioning](https://semver.org/).
 - A mock of the four endpoints (`tests/mockbank.py` and
   `examples/run_mock_bank.py`) for tests and for trying the client without
   the bank.
+- Amounts are read whether the bank sends a number or an object:
+  `{"amount": 135918, "type": "IRR"}`, as it did on 2026-12-10.
+  `Balance` and `Account` give the number, with `money()` and
+  `currency()` for the raw values.
+- `transaction_amount()` and `transaction_text()` for matching a deposit
+  on a statement, used by `examples/wait_for_deposit.py`.
+- `CredentialsError` for a rejected username or password.
+- `tejaratapi-server` sends its calls to the bank one at a time, so
+  callers that arrive together are queued instead of being refused by the
+  bank as duplicates.
 
 [Unreleased]: https://github.com/PdYrust/tejarat-api/commits/main

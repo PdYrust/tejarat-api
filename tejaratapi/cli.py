@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -116,7 +117,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (KeyboardInterrupt, EOFError):
         print("cancelled", file=sys.stderr)
         return 130
-    _print(result, as_json=args.json)
+    return _emit(result, as_json=args.json)
+
+
+def _emit(result: Balance | TransactionPage, *, as_json: bool) -> int:
+    """Print the result, and leave quietly if the reader of a pipe has gone.
+
+    ``tejaratapi transactions | head -2`` closes the pipe after two lines.
+    The work is done and the answer was sent, so that is not an error.
+    """
+    try:
+        _print(result, as_json=as_json)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Python flushes stdout again at exit; point it away so that the
+        # second failure is not reported as "Exception ignored".
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
     return 0
 
 

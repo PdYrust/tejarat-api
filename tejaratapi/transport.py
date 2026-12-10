@@ -17,11 +17,16 @@ from typing import Any
 
 from .constants import (
     BASE_URL,
-    DECRYPTION_FAILED_CODE,
     DEFAULT_TIMEOUT_SECONDS,
     RESULT_STATUS_SUCCESS,
 )
-from .errors import ApiError, AuthenticationError, DecryptionError, TransportError
+from .errors import (
+    ApiError,
+    AuthenticationError,
+    CredentialsError,
+    DecryptionError,
+    TransportError,
+)
 
 __all__ = ["HttpClient", "HttpResponse", "api_error_from"]
 
@@ -104,14 +109,18 @@ def _describe(status: int, messages: tuple[Mapping[str, object], ...], fallback:
     return text
 
 
-def _is_decryption_failure(status: int, messages: tuple[Mapping[str, object], ...]) -> bool:
-    return status == HTTPStatus.NOT_ACCEPTABLE or any(
-        m.get("code") == DECRYPTION_FAILED_CODE for m in messages
-    )
+# What the bank has been seen to answer, by messageKey.
+_DECRYPTION_FAILED = "DECRYPTION_FAILED"  # spec section 11.1
+_WRONG_CREDENTIALS = "AVACAS_WRONG_USERNAME_OR_PASSWORD"  # live, 2026-12-09
 
 
 def api_error_from(response: HttpResponse) -> ApiError:
-    """Map a failed response to the most specific error class."""
+    """Map a failed response to the most specific error class.
+
+    The messageKey decides. The HTTP status and the message code do not:
+    the bank answers HTTP 406 / 109995 for a decryption failure, for a
+    wrong password and for a duplicated request alike.
+    """
     messages = _messages(response.data)
     fallback = "" if messages else " ".join(response.data_text.split())[:200]
     message = _describe(response.status, messages, fallback)
@@ -120,10 +129,13 @@ def api_error_from(response: HttpResponse) -> ApiError:
         "messages": messages,
         "operation": response.operation,
     }
+    keys = {m.get("messageKey") for m in messages}
     if response.status == HTTPStatus.UNAUTHORIZED:
         return AuthenticationError(message, **common)
-    if _is_decryption_failure(response.status, messages):
+    if _DECRYPTION_FAILED in keys:
         return DecryptionError(message, **common)
+    if _WRONG_CREDENTIALS in keys:
+        return CredentialsError(message, **common)
     return ApiError(message, **common)
 
 

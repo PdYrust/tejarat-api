@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -282,3 +283,61 @@ def test_a_caller_that_disconnects_does_not_break_the_server(
     assert "Traceback" not in err
     # The server still answers the next caller.
     assert running.get("/healthz") == (200, {"status": "ok"})
+
+
+def test_simultaneous_callers_are_sent_to_the_bank_one_at_a_time(
+    bank: MockBank, state: dict[str, Path]
+) -> None:
+    """The bank refuses identical requests that arrive together (seen live on 2026-12-10).
+
+    The server must not send two at once, so a burst of callers all get an answer.
+    """
+    import threading as threads
+
+    inside = threads.Semaphore(0)
+    overlap: list[int] = []
+    guard = threads.Lock()
+    active = [0]
+    original = bank.balance
+
+    def slow_balance(body: dict[str, object]) -> dict[str, object]:
+        with guard:
+            active[0] += 1
+            overlap.append(active[0])
+        inside.release()
+        try:
+            time.sleep(0.05)
+            return original(body)
+        finally:
+            with guard:
+                active[0] -= 1
+
+    bank.balance = slow_balance  # type: ignore[method-assign]
+    client = TejaratClient(
+        lambda: ("customer-1", "s3cret-pass"),
+        base_url=bank.url,
+        device_id_path=state["device_id"],
+        session_path=state["session"],
+        device_type="TestMaker TestModel",
+        os_version="14",
+    )
+    server = RunningServer(client)
+    try:
+        server.get("/balance")  # warm up: the one login
+        overlap.clear()
+        codes: list[int] = []
+        start = threads.Barrier(8)
+
+        def call() -> None:
+            start.wait(timeout=10)
+            codes.append(server.get("/balance")[0])
+
+        workers = [threads.Thread(target=call) for _ in range(8)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=30)
+        assert codes == [200] * 8
+        assert max(overlap) == 1, "two calls were inside the bank call at the same time"
+    finally:
+        server.close()

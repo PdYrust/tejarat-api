@@ -20,6 +20,7 @@ import hmac
 import ipaddress
 import json
 import sys
+import threading
 from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -82,7 +83,7 @@ def make_server(
             f"serving on {host} needs {ENV_SERVER_TOKEN} or --token, "
             "otherwise anyone who can reach the port can read the account"
         )
-    handler = _make_handler(client, ServerToken(token))
+    handler = _make_handler(client, ServerToken(token), threading.Lock())
     return ThreadingHTTPServer((host, port), handler)
 
 
@@ -113,7 +114,9 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-def _make_handler(client: TejaratClient, token: ServerToken) -> type[BaseHTTPRequestHandler]:
+def _make_handler(
+    client: TejaratClient, token: ServerToken, bank_lock: threading.Lock
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = f"tejaratapi/{__version__}"
@@ -167,10 +170,12 @@ def _make_handler(client: TejaratClient, token: ServerToken) -> type[BaseHTTPReq
                 return 400, {"error": {"type": "bad_request", "message": "query string too long"}}
             if path == "/balance":
                 self._reject_unknown(query, ())
-                return 200, client.balance().to_dict()
+                with bank_lock:  # one call to the bank at a time: it refuses identical
+                    return 200, client.balance().to_dict()  # requests sent together
             if path == "/transactions":
                 options = self._transaction_options(query)
-                return 200, client.transactions(**options).to_dict()
+                with bank_lock:
+                    return 200, client.transactions(**options).to_dict()
             return 404, {"error": {"type": "not_found", "message": f"no such path: {path}"}}
 
         def _transaction_options(self, query: str) -> dict[str, int]:

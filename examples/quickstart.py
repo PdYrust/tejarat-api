@@ -7,7 +7,13 @@ Run it from a checkout of the repository::
     python examples/quickstart.py
 """
 
-from tejaratapi import AuthenticationError, DecryptionError, TejaratClient, TejaratError
+from tejaratapi import (
+    AuthenticationError,
+    CredentialsError,
+    DecryptionError,
+    TejaratClient,
+    TejaratError,
+)
 
 # Optional: pin the account instead of using the one marked default.
 ACCOUNT_NUMBER = None
@@ -33,9 +39,11 @@ def main() -> None:
             # A second call reuses the token: no exchange, no login.
             again = client.balance()
             print(f"\nstill valid, balance: {again.balance:,} IRR")
+        except CredentialsError as exc:
+            raise SystemExit(f"the bank rejected the username or the password: {exc}") from exc
         except DecryptionError as exc:
-            # HTTP 406 / 109995. Retrying with the same inputs will not help.
-            raise SystemExit(f"the bank could not decrypt the login: {exc}") from exc
+            # DECRYPTION_FAILED. Retrying with the same inputs will not help.
+            raise SystemExit(f"the bank could not use the login it was sent: {exc}") from exc
         except AuthenticationError as exc:
             # A 401 was retried once with a fresh login and failed again.
             raise SystemExit(f"the bank rejected the credentials or the token: {exc}") from exc

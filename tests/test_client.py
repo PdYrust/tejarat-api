@@ -25,6 +25,7 @@ from tejaratapi import (
     AuthenticationError,
     Balance,
     ConfigurationError,
+    CredentialsError,
     DecryptionError,
     Encryptor,
     ExchangeError,
@@ -1286,25 +1287,60 @@ def test_exchange_refuses_an_algorithm_other_than_rsa_oaep_256(
     assert logins(bank) == 0
 
 
-def test_a_406_with_another_message_key_is_still_a_decryption_error(
+def _answer_with(key: str) -> dict[str, object]:
+    """An envelope as the bank sends its refusals: HTTP 406, code 109995, this messageKey."""
+    return {"resultStatus": 1, "messages": [{"code": "109995", "messageKey": key}]}
+
+
+@pytest.mark.parametrize(
+    ("message_key", "expected"),
+    [
+        ("DECRYPTION_FAILED", DecryptionError),
+        ("AVACAS_WRONG_USERNAME_OR_PASSWORD", CredentialsError),
+        ("DUPLICATED_REQUEST_DETECTED_TRY_AFTER_FIVE_SECOUNDS", ApiError),
+        ("SOMETHING_NOT_SEEN_YET", ApiError),
+    ],
+)
+def test_a_login_refusal_is_classified_by_its_message_key(
+    bank: MockBank, state: dict[str, Path], message_key: str, expected: type
+) -> None:
+    """HTTP 406 / 109995 covers several refusals; the messageKey says which one it is."""
+    bank.faults.login_message_key = message_key
+    client, _ = make_client(bank, state)
+    with pytest.raises(ApiError) as info:
+        client.login()
+    assert type(info.value) is expected
+    assert info.value.http_status == 406
+    assert info.value.code == "109995"
+    assert info.value.message_key == message_key
+    assert message_key in str(info.value)
+    assert logins(bank) == 1  # a refusal is never retried
+    assert not state["session"].exists()
+
+
+def test_a_duplicated_request_is_not_a_decryption_error(
     bank: MockBank, state: dict[str, Path]
 ) -> None:
-    """The live bank answers a wrong password with the same HTTP 406 / 109995.
+    """The bank refuses a repeated request with HTTP 406 (seen live on 2026-12-10)."""
+    bank.faults.authenticated_message_key = "DUPLICATED_REQUEST_DETECTED_TRY_AFTER_FIVE_SECOUNDS"
+    client, _ = make_client(bank, state)
+    client.login()
+    for call in (client.balance, client.transactions):
+        with pytest.raises(ApiError) as info:
+            call()
+        assert not isinstance(info.value, DecryptionError)
+        assert not isinstance(info.value, CredentialsError)
+        assert info.value.message_key == "DUPLICATED_REQUEST_DETECTED_TRY_AFTER_FIVE_SECOUNDS"
+    assert logins(bank) == 1
+    assert calls(bank, "account/source-balance") == 1  # not retried
 
-    The message key then names the real cause, so it must stay reachable.
-    """
-    from tejaratapi.transport import HttpResponse, api_error_from
 
-    live = {
-        "resultStatus": 1,
-        "messages": [{"code": "109995", "messageKey": "AVACAS_WRONG_USERNAME_OR_PASSWORD"}],
-    }
-    error = api_error_from(HttpResponse(406, live))
-    assert isinstance(error, DecryptionError)
-    assert error.http_status == 406
-    assert error.code == "109995"
-    assert error.message_key == "AVACAS_WRONG_USERNAME_OR_PASSWORD"
-    assert "AVACAS_WRONG_USERNAME_OR_PASSWORD" in str(error)
+def test_a_wrong_password_is_a_credentials_error(bank: MockBank, state: dict[str, Path]) -> None:
+    bank.faults.login_message_key = "AVACAS_WRONG_USERNAME_OR_PASSWORD"
+    client, _ = make_client(bank, state)
+    with pytest.raises(CredentialsError):
+        client.login()
+    assert logins(bank) == 1
 
 
 def _expiry_round(client: TejaratClient, bank: MockBank, clock: Clock) -> list[BaseException]:
@@ -1768,7 +1804,7 @@ REAL_SHAPED_ROW = {
     "orderNumber": 0,
     "transactionAmount": {"amount": 4811000, "type": "IRR"},
     "balance": {"amount": 135918, "type": "IRR"},
-    "dateMill": 1796738134000,
+    "dateMill": 1765310700000,
     "description": "sample transfer",
     "documentDescription": "sample",
     "transactionType": 0,

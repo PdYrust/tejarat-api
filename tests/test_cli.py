@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -180,7 +183,7 @@ REAL_ROW = {
     "orderNumber": 0,
     "transactionAmount": {"amount": 4811000, "type": "IRR"},
     "balance": {"amount": 135918, "type": "IRR"},
-    "dateMill": 1796738134000,
+    "dateMill": 1765310700000,
     "description": "sample transfer",
     "documentDescription": "sample",
     "transactionType": 0,
@@ -208,7 +211,7 @@ def test_transactions_are_printed_with_the_banks_nested_amounts(
     assert "4,811,000" in out
     assert "135,918" in out
     assert "{'amount'" not in out  # not the raw object
-    assert "1796738134000" not in out  # the date is formatted
+    assert "1765310700000" not in out  # the date is formatted
     assert "None" not in out
 
 
@@ -273,3 +276,68 @@ def test_balance_json_keeps_the_banks_shape(
     bank.faults.balance_result = result
     assert main([*base(bank), "balance", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == result
+
+
+def test_a_closed_pipe_is_a_quiet_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_emit` returns 0 and reports nothing when the reader has gone."""
+    from tejaratapi.cli import _emit
+    from tejaratapi.models import Balance
+
+    class Closed:
+        def write(self, text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self) -> None:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def fileno(self) -> int:
+            return 1
+
+    pointed_away: list[tuple[int, int]] = []
+    monkeypatch.setattr(sys, "stdout", Closed())
+    monkeypatch.setattr(os, "open", lambda *args, **kwargs: 99)
+    monkeypatch.setattr(os, "dup2", lambda fd, fd2: pointed_away.append((fd, fd2)))
+    assert _emit(Balance.from_dict({"balance": 1}), as_json=False) == 0
+    assert pointed_away == [(99, 1)]  # stdout now points at devnull, so exit cannot fail again
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the test runs the CLI through bash")
+def test_a_closed_pipe_in_a_real_subprocess(bank: MockBank, state: dict[str, Path]) -> None:
+    """The real CLI, its stdout piped into a reader that stops after one line."""
+    import subprocess
+    import sys
+
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TEJARAT_")} | {
+        "TEJARAT_USERNAME": "customer-1",
+        "TEJARAT_PASSWORD": "s3cret-pass",
+        "TEJARAT_DEVICE_ID_FILE": str(state["device_id"]),
+        "TEJARAT_SESSION_FILE": str(state["session"]),
+        "TEJARAT_DEVICE_TYPE": "TestMaker TestModel",
+        "TEJARAT_OS_VERSION": "14",
+    }
+    # `head -1` reads one line and exits, closing the pipe while the CLI is still writing.
+    shell = (
+        f'"{sys.executable}" -m tejaratapi.cli --base-url "{bank.url}" transactions --json'
+        ' 2>"$STDERR_FILE" | head -1 >"$OUT_FILE"; echo "cli=${PIPESTATUS[0]}" >"$STATUS_FILE"'
+    )
+    stderr_file, out_file, status_file = (
+        state["device_id"].parent / name for name in ("stderr.txt", "out.txt", "status.txt")
+    )
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        env=env
+        | {
+            "STDERR_FILE": str(stderr_file),
+            "OUT_FILE": str(out_file),
+            "STATUS_FILE": str(status_file),
+        },
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    cli_status = status_file.read_text().strip()
+    assert cli_status == "cli=0", (cli_status, stderr_file.read_text())
+    assert b"Exception ignored" not in stderr_file.read_bytes()
+    assert b"BrokenPipeError" not in stderr_file.read_bytes()
+    assert out_file.read_bytes().startswith(b"{")

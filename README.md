@@ -141,7 +141,7 @@ tejaratapi-server --base-url http://127.0.0.1:8800/api/
 | `GET /transactions` | one page of `transaction/account` |
 | `GET /healthz` | `{"status": "ok"}`, without calling the bank |
 
-`/transactions` accepts `page_size` (default 10, at least 1), `page` (default 0) and `filter_type` (default 0). A bad query is a 400.
+`/transactions` accepts `page_size` (default 10, at least 1), `page` (default 0) and `filter_type` (default 0). A bad query is a 400. These are passed to the bank as `pageSize`, `pageNumber` and `filterType`; on 2026-12-10 the bank ignored them and returned the same 30 transactions for `page_size=5`, for `page_size=20` and for `page=1`.
 
 ```sh
 curl -s http://127.0.0.1:8765/balance
@@ -184,6 +184,15 @@ The session file is tied to the username (when known), the DeviceId and the API 
 
 A fresh session that needs the balance and the statement makes four requests: exchange, login, balance, statement. With a live token the same two calls make two.
 
+## How the bank behaves
+
+Things the bank did that the specification does not describe, seen from this client. Each one is handled as described here.
+
+- **HTTP 406 covers several refusals.** The status is 406 and the code is 109995 for a decryption failure (`DECRYPTION_FAILED`), for a wrong username or password (`AVACAS_WRONG_USERNAME_OR_PASSWORD`) and for a repeated request (`DUPLICATED_REQUEST_DETECTED_TRY_AFTER_FIVE_SECOUNDS`). The `messageKey` tells them apart, so the client classifies by it: `DecryptionError`, `CredentialsError` and a plain `ApiError`. None of them is retried.
+- **Identical requests sent at the same time are refused.** Five `tejaratapi balance` processes started together: one succeeded, four got `DUPLICATED_REQUEST_DETECTED_TRY_AFTER_FIVE_SECOUNDS`. Calls made one after another are fine, so wait a few seconds between them. `tejaratapi-server` sends its calls to the bank one at a time, so callers that arrive together are queued rather than refused.
+- **The statement ignores the paging arguments.** `pageSize` and `pageNumber` made no difference: every call returned the same 30 transactions, the most recent ones. The client cannot fetch older ones.
+- **Amounts are objects.** `{"amount": 135918, "type": "IRR"}` rather than the plain number the specification shows. See [What each call returns](#what-each-call-returns).
+
 ## What is sent
 
 Every call carries `Accept: application/json` and the eight public headers:
@@ -215,14 +224,15 @@ All errors derive from `tejaratapi.TejaratError`.
 |---|---|
 | `TransportError` | no HTTP response: DNS, TLS, timeout, dropped connection (`is_timeout` tells a timeout apart) |
 | `AuthenticationError` | HTTP 401, after the single retry on balance and statement |
-| `DecryptionError` | HTTP 406 / code 109995. The specification documents it as `DECRYPTION_FAILED`; the live bank also returns it for a wrong username or password, with `messageKey` `AVACAS_WRONG_USERNAME_OR_PASSWORD`. Read `message_key` before deciding what happened |
+| `CredentialsError` | the bank rejected the username or the password (`AVACAS_WRONG_USERNAME_OR_PASSWORD`) |
+| `DecryptionError` | `DECRYPTION_FAILED` (specification section 11.1): the bank could not use the login it was sent |
 | `ApiError` | any other non-2xx status or `resultStatus != 0`; `http_status`, `code`, `message_key` and `operation` say more |
 | `ExchangeError`, `EncryptionError` | an unusable exchange key or a field that cannot be encrypted |
 | `AccountSelectionError` | no account number to use |
 | `StorageError` | the DeviceId or session file cannot be read or written (`path` and `reason` say which and why) |
 | `ConfigurationError` | missing credentials, or the server started on a non-loopback address without a token |
 
-A `DecryptionError` is not retried: with the same inputs it fails again, whether the cause is the encryption, the headers, the DeviceId, the key or a wrong password.
+A refusal is never retried: with the same inputs it fails again. Read `message_key` when the cause is not obvious, because HTTP 406 and code 109995 are shared by several of them.
 
 ## Project layout
 

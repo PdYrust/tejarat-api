@@ -9,6 +9,7 @@ __all__ = [
     "ApiError",
     "AuthenticationError",
     "ConfigurationError",
+    "CredentialsError",
     "DecryptionError",
     "EncryptionError",
     "ExchangeError",
@@ -70,10 +71,19 @@ class AuthenticationError(ApiError):
 
 
 class DecryptionError(ApiError):
-    """HTTP 406 / 109995.
+    """The bank answered ``messageKey`` DECRYPTION_FAILED (spec section 11.1).
 
-    Documented as DECRYPTION_FAILED. The live bank also answers with it for
-    a wrong username or password (messageKey AVACAS_WRONG_USERNAME_OR_PASSWORD).
+    Not retried: with the same inputs it fails again, whether the cause is
+    the encryption, the headers, the DeviceId, the key or a wrong password.
+    """
+
+
+class CredentialsError(ApiError):
+    """The bank rejected the username or the password.
+
+    messageKey AVACAS_WRONG_USERNAME_OR_PASSWORD, seen live on 2026-12-09
+    with HTTP 406 and code 109995, the same status and code the
+    specification documents for a decryption failure.
     """
 
 
