@@ -341,3 +341,33 @@ def test_a_closed_pipe_in_a_real_subprocess(bank: MockBank, state: dict[str, Pat
     assert b"Exception ignored" not in stderr_file.read_bytes()
     assert b"BrokenPipeError" not in stderr_file.read_bytes()
     assert out_file.read_bytes().startswith(b"{")
+
+
+def test_a_corrupted_stored_token_leads_to_one_new_login(
+    bank: MockBank, state: dict[str, Path], pointed: MockBank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A token the bank refuses (HTTP 401) is replaced without a prompt.
+
+    This is the test done by hand on the real bank on 2026-12-10: alter
+    the signature of the stored token, run `balance`, and the client logs
+    in again and repeats the call once.
+    """
+    assert main([*base(bank), "balance"]) == 0
+    capsys.readouterr()
+    stored = json.loads(state["session"].read_text(encoding="utf-8"))
+    head, payload, signature = stored["token"].split(".")
+    altered = ("A" if signature[-1] != "A" else "B") + signature[1:]
+    stored["token"] = ".".join((head, payload, altered))
+    state["session"].write_text(json.dumps(stored), encoding="utf-8")
+    logins_before = len(bank.requests_for("authentication/login"))
+
+    assert main([*base(bank), "balance"]) == 0
+    out = capsys.readouterr().out
+    assert "balance:           1,250,000" in out
+    assert len(bank.requests_for("authentication/login")) == logins_before + 1
+    refused, retried = bank.requests_for("account/source-balance")[-2:]
+    assert refused["headers"]["Authorization"].endswith("." + altered)
+    assert not retried["headers"]["Authorization"].endswith("." + altered)
+    # The stored token is the new one, never the altered one.
+    fresh = json.loads(state["session"].read_text(encoding="utf-8"))
+    assert fresh["token"] != stored["token"]

@@ -46,9 +46,11 @@ uses [semantic versioning](https://semver.org/).
 ### Verified on a real account
 
 On 2026-12-10, against the bank: login, balance, statement, reuse of one
-token across runs of the CLI and the local server, and an automatic new
-login after the token expired. The bank sends amounts as objects,
-returns the 30 most recent transactions whatever the paging arguments,
-and refuses identical requests that arrive at the same time.
+token across runs of the CLI and the local server, an automatic new
+login after the token expired, and the 401 path (a token the bank
+refused, followed by one new login and one repeat of the call). The bank
+sends amounts as objects, returns the 30 most recent transactions
+whatever the paging arguments, and refuses identical requests that
+arrive at the same time.
 
 [Unreleased]: https://github.com/PdYrust/tejarat-api/commits/main

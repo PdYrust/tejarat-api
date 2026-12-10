@@ -272,8 +272,7 @@ Against the real bank, from the machine this was written on:
 - 2026-12-09, `GET authentication/exchange`: HTTP 200, `resultStatus: 0`, `alg: RSA-OAEP-256` and a 392-character RSA-2048 key, as section 4 of the specification describes.
 - 2026-12-09, one unintended `POST authentication/login` with a made-up username and password: HTTP 406, `resultStatus: 1`, code `109995`, `messageKey` `AVACAS_WRONG_USERNAME_OR_PASSWORD`. The specification documents that status and code for `DECRYPTION_FAILED`; the bank uses them for other refusals too.
 - 2026-12-10, with a real account: a real login, `POST transaction/account` and `POST account/source-balance`, each HTTP 200 with `resultStatus: 0`. One login served several runs of the CLI and a local `tejaratapi-server`; after the token expired the next run logged in again without asking anything. The bank returned 30 transactions and ignored `pageSize` and `pageNumber`. The DeviceId was one this machine had just generated; no DeviceId from a phone was needed.
-
-What has not been seen on the real bank: the HTTP 401 path (the bank rejecting a token), because no token was rejected before it expired.
+- 2026-12-10, the HTTP 401 path: with a stored token whose signature had been altered, `POST account/source-balance` was answered in a way that made the client log in again and repeat the call once, and the balance came back. The whole thing took about a second and asked nothing. The client only does that for HTTP 401, so the refusal was a 401; the status line itself was not recorded.
 
 ## Trying it without the bank
 
