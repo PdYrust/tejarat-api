@@ -37,5 +37,18 @@ uses [semantic versioning](https://semver.org/).
 - `tejaratapi-server` sends its calls to the bank one at a time, so
   callers that arrive together are queued instead of being refused by the
   bank as duplicates.
+- `CredentialsError` for a login the bank refuses with
+  `AVACAS_WRONG_USERNAME_OR_PASSWORD`. Refusals are told apart by their
+  `messageKey`, since the bank answers HTTP 406 / 109995 for several.
+- The command leaves quietly when its output is piped into a reader that
+  stops early, such as `tejaratapi transactions | head -2`.
+
+### Verified on a real account
+
+On 2026-12-10, against the bank: login, balance, statement, reuse of one
+token across runs of the CLI and the local server, and an automatic new
+login after the token expired. The bank sends amounts as objects,
+returns the 30 most recent transactions whatever the paging arguments,
+and refuses identical requests that arrive at the same time.
 
 [Unreleased]: https://github.com/PdYrust/tejarat-api/commits/main

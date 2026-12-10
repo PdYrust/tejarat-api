@@ -151,13 +151,21 @@ curl -s 'http://127.0.0.1:8765/transactions?page_size=5'
 ```json
 {
   "accountNumber": "0001112223334",
-  "balance": 1250000,
-  "availableBalance": 1200000,
-  "balanceValue": 1250000,
+  "balance": {
+    "amount": 1250000,
+    "type": "IRR"
+  },
+  "availableBalance": {
+    "amount": 1200000,
+    "type": "IRR"
+  },
+  "lastBalanceUpdateDateMill": 1765310400000,
   "availableBalanceValue": 1200000,
-  "lastBalanceUpdateDateMill": 1765310400000
+  "balanceValue": 1250000
 }
 ```
+
+This is what the bank sent on 2026-12-10, passed through unchanged: `balance` and `availableBalance` are objects there, while `balanceValue` and `availableBalanceValue` are plain numbers. Read `balance.amount` when `balance` is an object, or use the library, which gives you the number either way.
 
 One client serves every request, so the token is reused no matter how many requests arrive. A bank error is reported as a JSON `error` object: 502 for an error answer from the bank, 504 when the bank cannot be reached, 400 for a bad query.
 
@@ -191,7 +199,7 @@ Things the bank did that the specification does not describe, seen from this cli
 - **HTTP 406 covers several refusals.** The status is 406 and the code is 109995 for a decryption failure (`DECRYPTION_FAILED`), for a wrong username or password (`AVACAS_WRONG_USERNAME_OR_PASSWORD`) and for a repeated request (`DUPLICATED_REQUEST_DETECTED_TRY_AFTER_FIVE_SECOUNDS`). The `messageKey` tells them apart, so the client classifies by it: `DecryptionError`, `CredentialsError` and a plain `ApiError`. None of them is retried.
 - **Identical requests sent at the same time are refused.** Five `tejaratapi balance` processes started together: one succeeded, four got `DUPLICATED_REQUEST_DETECTED_TRY_AFTER_FIVE_SECOUNDS`. Calls made one after another are fine, so wait a few seconds between them. `tejaratapi-server` sends its calls to the bank one at a time, so callers that arrive together are queued rather than refused.
 - **The statement ignores the paging arguments.** `pageSize` and `pageNumber` made no difference: every call returned the same 30 transactions, the most recent ones. The client cannot fetch older ones.
-- **Amounts are objects.** `{"amount": 135918, "type": "IRR"}` rather than the plain number the specification shows. See [What each call returns](#what-each-call-returns).
+- **Amounts are objects.** `{"amount": 135918, "type": "IRR"}` rather than the plain number the specification shows. The balance response sends both shapes side by side: `balance` and `availableBalance` as objects, `balanceValue` and `availableBalanceValue` as numbers. See [What each call returns](#what-each-call-returns).
 
 ## What is sent
 
@@ -262,10 +270,10 @@ The test suite runs the client and the server against a local mock of the bank t
 Against the real bank, from the machine this was written on:
 
 - 2026-12-09, `GET authentication/exchange`: HTTP 200, `resultStatus: 0`, `alg: RSA-OAEP-256` and a 392-character RSA-2048 key, as section 4 of the specification describes.
-- 2026-12-09, one unintended `POST authentication/login` with a made-up username and password: HTTP 406, `resultStatus: 1`, code `109995`. The message key was `AVACAS_WRONG_USERNAME_OR_PASSWORD`, where section 11.1 of the specification reports `DECRYPTION_FAILED`. So the server decrypted the login fields correctly and rejected the credentials, which is what a correct login body should produce for a user that does not exist.
-- 2026-12-10, a real login with real credentials, followed by `POST transaction/account`: both HTTP 200 with `resultStatus: 0`. One login served several runs of the CLI. The bank returned 30 transactions for `pageSize: 20`. The login sent a DeviceId that this machine had just generated; no DeviceId from a phone was needed.
+- 2026-12-09, one unintended `POST authentication/login` with a made-up username and password: HTTP 406, `resultStatus: 1`, code `109995`, `messageKey` `AVACAS_WRONG_USERNAME_OR_PASSWORD`. The specification documents that status and code for `DECRYPTION_FAILED`; the bank uses them for other refusals too.
+- 2026-12-10, with a real account: a real login, `POST transaction/account` and `POST account/source-balance`, each HTTP 200 with `resultStatus: 0`. One login served several runs of the CLI and a local `tejaratapi-server`; after the token expired the next run logged in again without asking anything. The bank returned 30 transactions and ignored `pageSize` and `pageNumber`. The DeviceId was one this machine had just generated; no DeviceId from a phone was needed.
 
-`POST account/source-balance` has not been called on the real bank yet. The rest follows the specification, whose live test on 2026-12-08 (section 12) is the reference for what the bank accepts.
+What has not been seen on the real bank: the HTTP 401 path (the bank rejecting a token), because no token was rejected before it expired.
 
 ## Trying it without the bank
 
