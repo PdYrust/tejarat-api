@@ -148,16 +148,12 @@ def _transaction_line(item: object) -> str:
     return "  ".join(
         (
             _date(item.get("dateMill")),
-            _money(_amount_of(item)).rjust(17),
+            # The raw field, so that a currency other than IRR is printed too.
+            _money(item.get("transactionAmount", item.get("amount"))).rjust(17),
             ("balance " + _money(item.get("balance"))).rjust(26),
             str(item.get("description", "")),
         )
     )
-
-
-def _amount_of(item: dict) -> object:
-    """The transaction amount: `transactionAmount` as the bank sends it, else `amount`."""
-    return item.get("transactionAmount", item.get("amount"))
 
 
 def _money(value: object) -> str:

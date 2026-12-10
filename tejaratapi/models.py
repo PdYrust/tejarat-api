@@ -26,6 +26,8 @@ __all__ = [
     "jwt_lifetime",
     "money",
     "currency",
+    "transaction_amount",
+    "transaction_text",
 ]
 
 
@@ -42,6 +44,37 @@ def money(value: object) -> object:
         # A Mapping without an amount is not an amount at all.
         return None
     return value
+
+
+def transaction_amount(transaction: Mapping[str, Any]) -> object:
+    """The amount of a transaction.
+
+    The bank sends it as ``transactionAmount``; the specification calls it
+    ``amount``. Either may be a number or an ``{"amount": ..., "type": ...}``
+    object; the number is returned.
+    """
+    return money(transaction.get("transactionAmount", transaction.get("amount")))
+
+
+def transaction_text(transaction: Mapping[str, Any]) -> str:
+    """Everything in a transaction that a reference could appear in.
+
+    The texts, the document number and the retrieval reference number, and
+    the payment identifiers, joined with spaces.
+    """
+    parts = [
+        str(transaction.get(name, ""))
+        for name in (
+            "description",
+            "documentDescription",
+            "transactionTypeDescription",
+            "documentNumber",
+            "retrievalReferenceNumber",
+        )
+    ]
+    for identifier in transaction.get("paymentIdentifiers") or []:
+        parts.append(identifier if isinstance(identifier, str) else json.dumps(identifier))
+    return " ".join(parts)
 
 
 def currency(value: object) -> str | None:

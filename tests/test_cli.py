@@ -231,25 +231,22 @@ def test_a_transaction_without_an_amount_prints_an_empty_cell(
     assert "None" not in out
 
 
-def test_the_deposit_example_matches_the_banks_nested_amount() -> None:
-    import importlib.util
-    from pathlib import Path
+def test_a_deposit_is_matched_on_the_amount_and_a_reference() -> None:
+    """`transaction_amount` and `transaction_text` read both shapes the bank may send."""
+    from tejaratapi import transaction_amount, transaction_text
 
-    path = Path(__file__).resolve().parent.parent / "examples" / "wait_for_deposit.py"
-    spec = importlib.util.spec_from_file_location("wait_for_deposit", path)
-    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-    spec.loader.exec_module(module)  # type: ignore[union-attr]
-
-    assert module.matches(REAL_ROW, 4811000, "sample transfer")
+    assert transaction_amount(REAL_ROW) == 4811000
+    assert "sample transfer" in transaction_text(REAL_ROW)
+    assert "not in any field" not in transaction_text(REAL_ROW)
     # The specification's flat shape: a plain `amount` and no `transactionAmount`.
     flat = {"amount": 7, "balance": 1, "description": "flat", "dateMill": 1}
-    assert module.matches(flat, 7, "flat")
-    assert not module.matches(flat, 8, "flat")
-    assert not module.matches(REAL_ROW, 4811000, "not in any field")
-    assert not module.matches(REAL_ROW, 1, "sample transfer")  # wrong amount
-    assert module.amount_of({"transactionAmount": {"amount": 5}}) == 5
-    assert module.amount_of({"amount": 6}) == 6
-    assert module.amount_of({}) is None
+    assert transaction_amount(flat) == 7
+    assert transaction_amount({}) is None
+    assert transaction_amount({"transactionAmount": {"amount": 5, "type": "IRR"}}) == 5
+    # The tracking fields are searched too.
+    with_identifier = {**REAL_ROW, "paymentIdentifiers": [{"id": "PID-77"}]}
+    assert "PID-77" in transaction_text(with_identifier)
+    assert "282405" in transaction_text(REAL_ROW)  # retrieval reference number
 
 
 def test_balance_is_printed_when_the_bank_sends_nested_amounts(

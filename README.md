@@ -118,8 +118,8 @@ client = TejaratClient(lambda: (username, password), username=username)
 ```python
 from tejaratapi import money
 
-balance.balance            # 1250000, or the number inside the object
-balance.raw["balance"]     # exactly what the bank sent
+balance.balance  # 1250000, or the number inside the object
+balance.raw["balance"]  # exactly what the bank sent
 money(balance.raw["balance"])
 ```
 

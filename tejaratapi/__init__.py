@@ -40,7 +40,17 @@ from .errors import (
     TransportError,
 )
 from .headers import authenticated_headers, public_headers
-from .models import Account, Balance, KeyExchange, LoginResult, TransactionPage, currency, money
+from .models import (
+    Account,
+    Balance,
+    KeyExchange,
+    LoginResult,
+    TransactionPage,
+    currency,
+    money,
+    transaction_amount,
+    transaction_text,
+)
 from .transport import HttpClient, HttpResponse
 
 __version__ = "0.1.0"
@@ -80,4 +90,6 @@ __all__ = [
     "public_headers",
     "money",
     "select_account",
+    "transaction_amount",
+    "transaction_text",
 ]
